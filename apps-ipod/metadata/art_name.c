@@ -44,10 +44,27 @@ static void add(struct name_hash *nh, unsigned int c)
     nh->kept = true;
 }
 
+static void add_str(struct name_hash *nh, const char *s)
+{
+    while (*s)
+        add(nh, (unsigned char)*s++);
+}
+
+static void add_uint(struct name_hash *nh, unsigned int n)
+{
+    if (n >= 10)
+        add(nh, '0' + n / 10);
+    add(nh, '0' + n % 10);
+}
+
 /* One character of a name into the hash: kept, folded or dropped */
 static void add_char(struct name_hash *nh, unsigned int c)
 {
     static const char * const pairs = "AaeOoeSssTthIij";
+    static const char * const roman[16] = {
+        "i", "ii", "iii", "iv", "v", "vi", "vii", "viii",
+        "ix", "x", "xi", "xii", "l", "c", "d", "m"
+    };
 
     if (c >= 0xFF01 && c <= 0xFF5E)
         c -= 0xFEE0;                        /* fullwidth ASCII */
@@ -58,13 +75,39 @@ static void add_char(struct name_hash *nh, unsigned int c)
         else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
             add(nh, c);
         else if (c == '&')
-        {
-            add(nh, 'a');
-            add(nh, 'n');
-            add(nh, 'd');
-        }
+            add_str(nh, "and");
         return;
     }
+
+    /* Special numeral & enclosed forms that would otherwise be dropped by the
+     * symbol ranges below -- e.g. Unicode Roman numerals I/II/III/IV, circled
+     * numbers, superscripts/subscripts, fractions, and ideographic numerals. */
+    if (c == 0x00B9) { add(nh, '1'); return; }            /* superscript 1 */
+    if (c == 0x00B2) { add(nh, '2'); return; }            /* superscript 2 */
+    if (c == 0x00B3) { add(nh, '3'); return; }            /* superscript 3 */
+    if (c >= 0x00BC && c <= 0x00BE) { add(nh, c); return; } /* 1/4, 1/2, 3/4 */
+    if (c == 0x2070) { add(nh, '0'); return; }            /* superscript 0 */
+    if (c >= 0x2074 && c <= 0x2079) { add(nh, '0' + (c - 0x2070)); return; }
+    if (c >= 0x2080 && c <= 0x2089) { add(nh, '0' + (c - 0x2080)); return; }
+    if (c >= 0x2150 && c <= 0x215F) { add(nh, c); return; } /* vulgar fractions */
+    if (c >= 0x2160 && c <= 0x216F) { add_str(nh, roman[c - 0x2160]); return; }
+    if (c >= 0x2170 && c <= 0x217F) { add_str(nh, roman[c - 0x2170]); return; }
+    if (c >= 0x2180 && c <= 0x2188) { add(nh, c); return; } /* archaic Roman */
+    if (c == 0x24EA) { add(nh, '0'); return; }            /* circled 0 */
+    if (c >= 0x2460 && c <= 0x2473) { add_uint(nh, c - 0x2460 + 1); return; }
+    if (c >= 0x2474 && c <= 0x2487) { add_uint(nh, c - 0x2474 + 1); return; }
+    if (c >= 0x2488 && c <= 0x249B) { add_uint(nh, c - 0x2488 + 1); return; }
+    if (c >= 0x24B6 && c <= 0x24CF) { add(nh, 'a' + (c - 0x24B6)); return; }
+    if (c >= 0x24D0 && c <= 0x24E9) { add(nh, 'a' + (c - 0x24D0)); return; }
+    if (c >= 0x2776 && c <= 0x277F) { add_uint(nh, c - 0x2776 + 1); return; }
+    if (c >= 0x2780 && c <= 0x2789) { add_uint(nh, c - 0x2780 + 1); return; }
+    if (c >= 0x278A && c <= 0x2793) { add_uint(nh, c - 0x278A + 1); return; }
+    if (c == 0x3007 || (c >= 0x3021 && c <= 0x3029))
+    {
+        add(nh, c);                         /* ideographic zero / Suzhou numerals */
+        return;
+    }
+
     if (c < 0xC0                            /* Latin-1 symbols */
         || (c >= 0x0300 && c <= 0x036F)     /* combining accents */
         || (c >= 0x2000 && c <= 0x2BFF)     /* punctuation and symbols */

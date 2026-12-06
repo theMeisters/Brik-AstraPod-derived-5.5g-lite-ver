@@ -33,6 +33,7 @@ bool is_backlight_on(bool ignore_always_off);
 void backlight_on_ignore(bool value, int timeout);
 void backlight_on(void);
 void backlight_off(void);
+void backlight_keep_awake(bool keep);
 void backlight_set_timeout(int value);
 
 #ifdef HAVE_BACKLIGHT

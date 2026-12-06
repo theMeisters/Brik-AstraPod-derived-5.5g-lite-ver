@@ -113,6 +113,10 @@
 #include "lang.h"
 #include "widgets/splash.h"
 #include "eeprom_settings.h"
+#ifndef DBTOOL
+#include "backlight.h"
+#include "powermgmt.h"
+#endif
 /* Whether the commit in progress should give up. It is honoured up to the
  * swap: until then the merge writes only .new files and the filename file's
  * tail, which commit() cuts back, so a cancel leaves the database as it was
@@ -810,10 +814,20 @@ static bool do_timed_yield(void)
 {
     /* Sorting can lock up for quite a while, so yield occasionally */
     static long wakeup_tick = 0;
+#ifndef DBTOOL
+    static long keepalive_tick = 0;
+#endif
     if (TIME_AFTER(current_tick, wakeup_tick))
     {
+#ifndef DBTOOL
+        if (TIME_AFTER(current_tick, keepalive_tick))
+        {
+            reset_poweroff_timer();
+            keepalive_tick = current_tick + (HZ * 5);
+        }
+#endif
         yield();
-        wakeup_tick = current_tick + (HZ/25);
+        wakeup_tick = current_tick + (HZ/50);
         return true;
     }
     return false;
@@ -7242,6 +7256,24 @@ static bool NO_INLINE db_file_exists(const char* filename)
     return file_exists(buf);
 }
 
+#ifndef DBTOOL
+static void tagcache_work_begin(void)
+{
+    cpu_boost(true);
+    backlight_keep_awake(true);
+    powermgmt_set_heavy_load(true);
+    reset_poweroff_timer();
+}
+
+static void tagcache_work_end(void)
+{
+    reset_poweroff_timer();
+    powermgmt_set_heavy_load(false);
+    backlight_keep_awake(false);
+    cpu_boost(false);
+}
+#endif
+
 static void tagcache_thread(void)
 {
     struct queue_event ev;
@@ -7312,8 +7344,10 @@ static void tagcache_thread(void)
                 /* The master is the only copy of the figures; a save that
                  * could not write keeps it. Splashed from this thread, as
                  * playlist.c reports its control-file errors. */
+                tagcache_work_begin();
                 if (save_runtime_data(false) == 0)
                 {
+                    tagcache_work_end();
                     splashf(HZ*2, "%s %s", str(LANG_TAGCACHE_FORCE_UPDATE),
                             str(LANG_FAILED));
                     break;
@@ -7335,16 +7369,19 @@ static void tagcache_thread(void)
                  * check_deleted_files() with it: a rebuild regenerates the
                  * whole database from the disk, so nothing is stale. */
                 load_ramcache();
+                tagcache_work_end();
                 break;
 
             case Q_UPDATE:
                 /* Deletions first: a moved file keeps its play counts only
                  * if its old entry is already deleted when the commit adds
                  * it again. The walk does that itself where it can. */
+                tagcache_work_begin();
                 if (!walk_checks_deletions())
                     check_deleted_files();
                 tagcache_build();
                 load_ramcache();
+                tagcache_work_end();
                 break ;
 
             case Q_START_SCAN:
@@ -7399,9 +7436,11 @@ static void tagcache_thread(void)
 
                 if (!tc_stat.ready)
                 {
+                    tagcache_work_begin();
                     tagcache_build();
                     load_ramcache();
                     check_deleted_files();
+                    tagcache_work_end();
                     check_done = true;
                     break ;
                 }
@@ -7414,9 +7453,11 @@ static void tagcache_thread(void)
                     /* Before the build, as in Q_UPDATE: the walk deletes what
                      * it does not find, where it can, and the storage check
                      * is only the fallback. */
+                    tagcache_work_begin();
                     if (!walk_checks_deletions())
                         check_deleted_files();
                     tagcache_build();
+                    tagcache_work_end();
                 }
 
                 logf("tagcache check done");

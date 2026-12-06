@@ -68,6 +68,8 @@
 #include "audio.h"
 #include "storage.h"
 #include "cpu.h"
+#include "backlight.h"
+#include "powermgmt.h"
 
 /* Define LOGF_ENABLE to enable logf output in this file */
 /*#define LOGF_ENABLE*/
@@ -172,7 +174,7 @@ struct aa_central
  * thumbnails to their new keys; a pass cut short leaves the scheme it found.
  * A key equal to AA_SCHEME_KEY is tabled as the one below it, as 0 is as 1. */
 #define AA_SCHEME_KEY 0xFFFFFFFFu
-#define AA_SCHEME     2u
+#define AA_SCHEME     3u
 
 /* tagcache_entry_key() of the last entry the marks cover, folded to 32 bits;
  * 0 for none. Read with the table. */
@@ -2827,6 +2829,7 @@ static enum bg_result aa_run_pass(void)
     bool aborted = false;
     bool failed = false;
     bool completed;
+    bool work_held = false;
     int since_yield = 0;
 
     aa_io_failed = false;
@@ -2912,9 +2915,13 @@ static enum bg_result aa_run_pass(void)
     noart_open();
 
     /* Speed up the (CPU-bound) image decoding, like Cover Flow's own
-     * generator does. Passes are rare (only after the database settles or
-     * changes), so the extra clock is a brief one-off. */
+     * generator does. Keep CPU boosted, screen awake, and battery estimator
+     * damped across the full pass so large library organization stays stable. */
+    work_held = true;
     cpu_boost(true);
+    backlight_keep_awake(true);
+    powermgmt_set_heavy_load(true);
+    reset_poweroff_timer();
 
     aa_central_count = 0;
     aa_central_used = 0;
@@ -3002,6 +3009,7 @@ static enum bg_result aa_run_pass(void)
         if (++since_yield >= 16)
         {
             since_yield = 0;
+            reset_poweroff_timer();
             yield();
         }
     }
@@ -3032,7 +3040,6 @@ static enum bg_result aa_run_pass(void)
         else
             aa_people_pass(workbuf, worksz, &aborted);
     }
-    cpu_boost(false); /* balances the boost above (skipped on the goto-out path) */
 
 out:
     /* What the walk did not visit is not missing when it saw only the
@@ -3048,6 +3055,13 @@ out:
     aa_stamps_save(completed, aborted || failed || aa_io_failed
                               ? aa_scheme_began : AA_SCHEME);
     itunes_art_close();
+    if (work_held)
+    {
+        reset_poweroff_timer();
+        powermgmt_set_heavy_load(false);
+        backlight_keep_awake(false);
+        cpu_boost(false);
+    }
     aa_stamps = NULL;
     aa_visited = NULL;
     core_unpin(wh);

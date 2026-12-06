@@ -188,6 +188,34 @@ int _battery_current(void) { return -1; }
 static int current_avg, current_now;
 #endif
 
+/* Settling windows (in POWER_THREAD_STEP_TICKS = 0.5s units) to ignore
+ * electrochemical voltage sag during/after HDD spinup and heavy DB work. */
+#define DISK_SETTLE_STEPS   20  /* 10 s after disk becomes idle */
+#define HEAVY_SETTLE_STEPS  30  /* 15 s after heavy background work ends */
+#define HEAVY_CLAMP_MV      20  /* max mV deviation per sample under heavy load */
+#define HEAVY_SHUTOFF_HITS  6   /* 3 s consecutive readings below shutoff */
+
+static int heavy_load_count = 0;
+static int heavy_settle_steps = 0;
+static int disk_settle_steps = 0;
+static int heavy_low_batt_samples = 0;
+static bool percent_inited = false;
+static bool percent_force_sync = true;
+static long last_percent_tick = 0;
+
+void powermgmt_set_heavy_load(bool active)
+{
+    if (active)
+    {
+        heavy_load_count++;
+    }
+    else if (heavy_load_count > 0)
+    {
+        if (--heavy_load_count == 0)
+            heavy_settle_steps = HEAVY_SETTLE_STEPS;
+    }
+}
+
 /* The battery level can be obtained in two ways. If the target reports
  * voltage, the battery level can be estminated using percent_to_volt_*
  * curves. If the target can report the percentage directly, then that
@@ -309,11 +337,20 @@ static void average_init(void)
 }
 
 /* Sample the battery voltage/current and update the filters.
- * Updated once every POWER_THREAD_STEP_TICKS. */
-static void average_step(bool low_battery)
+ * Updated once every POWER_THREAD_STEP_TICKS. When max_delta_mv > 0, clamp
+ * raw sample deviation from voltage_now so transient sag under heavy load
+ * cannot drag the filter off a cliff. */
+static void average_step(bool low_battery, int max_delta_mv)
 {
 #if CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE
     int millivolts = _battery_voltage();
+    if (max_delta_mv > 0 && voltage_now > 0)
+    {
+        if (millivolts < voltage_now - max_delta_mv)
+            millivolts = voltage_now - max_delta_mv;
+        else if (millivolts > voltage_now + max_delta_mv)
+            millivolts = voltage_now + max_delta_mv;
+    }
     if(low_battery) {
         voltage_now = (millivolts + voltage_now + 1) / 2;
         voltage_avg += voltage_now - voltage_avg / BATT_AVE_SAMPLES;
@@ -323,6 +360,7 @@ static void average_step(bool low_battery)
     }
 #else
     (void)low_battery;
+    (void)max_delta_mv;
 #endif
 
 #if CONFIG_BATTERY_MEASURE & CURRENT_MEASURE
@@ -471,8 +509,38 @@ static void battery_status_update(void)
         time_now = 0;
 #endif
 
-    percent_now = level;
-    send_battery_level_event(level);
+    if (percent_force_sync || !percent_inited || level < 0)
+    {
+        percent_now = level;
+        percent_inited = true;
+        percent_force_sync = false;
+        last_percent_tick = current_tick;
+    }
+    else if (level != percent_now)
+    {
+        bool charging = false;
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+        charging = (charge_state > DISCHARGING);
+#endif
+        if (!charging && level < 8 && level < percent_now)
+        {
+            /* Critical low battery: drop immediately for safe shutdown */
+            percent_now = level;
+            last_percent_tick = current_tick;
+        }
+        else
+        {
+            bool expected_dir = charging ? (level > percent_now)
+                                         : (level < percent_now);
+            long min_interval = expected_dir ? (HZ * 15) : (HZ * 45);
+            if (TIME_AFTER(current_tick, last_percent_tick + min_interval))
+            {
+                percent_now += (level > percent_now) ? 1 : -1;
+                last_percent_tick = current_tick;
+            }
+        }
+    }
+    send_battery_level_event(percent_now);
 }
 
 void battery_read_info(int *voltage, int *level)
@@ -768,15 +836,61 @@ static inline void power_thread_step(void)
 #endif
 
     /*
-     * Do a digital exponential filter.  We don't sample the battery if
-     * the disk is spinning unless we are in USB mode (the disk will most
-     * likely always be spinning in USB mode) or charging.
+     * Do a digital exponential filter.  Avoid sampling while the disk is
+     * spinning or still recovering from electrochemical polarization sag,
+     * and heavily damp/clamp readings during sustained heavy load (e.g.
+     * database rebuild / art cache pass) so battery percentage stays steady.
      */
-    if (!storage_disk_is_active() || usb_inserted()
+    bool disk_active = storage_disk_is_active();
+    if (disk_active)
+        disk_settle_steps = DISK_SETTLE_STEPS;
+    else if (disk_settle_steps > 0)
+        disk_settle_steps--;
+
+    if (heavy_load_count == 0 && heavy_settle_steps > 0)
+        heavy_settle_steps--;
+
+    bool heavy_load = (heavy_load_count > 0 || heavy_settle_steps > 0);
+    bool on_ext_power = usb_inserted()
 #if CONFIG_CHARGING >= CHARGING_MONITOR
-            || charger_input_state == CHARGER
+        || charger_input_state == CHARGER
 #endif
-    ) {
+        ;
+
+    if (heavy_load) {
+        static unsigned int heavy_adc_div = 0;
+
+        /* Under heavy CPU/LCD/HDD load, only nudge the EMA slowly (every 4s)
+         * with per-sample delta clamping when the disk is idle or on USB. */
+        if ((!disk_active || usb_inserted()) && (++heavy_adc_div & 7) == 0) {
+            average_step(false, HEAVY_CLAMP_MV);
+            battery_status_update();
+        }
+
+        /* Safety net: still detect a genuinely depleted battery during a
+         * long database rebuild on battery power. */
+#if CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE
+        if (!on_ext_power) {
+            int raw_mv = _battery_voltage();
+            if (raw_mv > 0 && raw_mv < battery_level_shutoff) {
+                if (++heavy_low_batt_samples >= HEAVY_SHUTOFF_HITS) {
+                    voltage_now = raw_mv;
+                    voltage_avg = raw_mv * BATT_AVE_SAMPLES;
+                    percent_force_sync = true;
+                    battery_status_update();
+                    if (!shutdown_timeout && query_force_shutdown())
+                        sys_poweroff();
+                }
+            } else {
+                heavy_low_batt_samples = 0;
+            }
+        } else {
+            heavy_low_batt_samples = 0;
+        }
+#endif
+    }
+    else if ((!disk_active && disk_settle_steps == 0) || usb_inserted()) {
+        heavy_low_batt_samples = 0;
         /* When the screen is off, discharging on battery, and comfortably
          * above low-battery threshold, sample the PMU ADC every 2.0s instead
          * of every 500ms (4x fewer I2C transactions). */
@@ -785,18 +899,16 @@ static inline void power_thread_step(void)
 #if defined(HAVE_LCD_ENABLE) || defined(HAVE_LCD_SLEEP)
             !lcd_active() &&
 #endif
-            !usb_inserted() &&
-#if CONFIG_CHARGING >= CHARGING_MONITOR
-            charger_input_state != CHARGER &&
-#endif
+            !on_ext_power &&
             percent_now >= 15;
         if (!slow_adc || (++adc_idle_div & 3) == 0) {
-            average_step(false);
+            average_step(false, 0);
             battery_status_update();
         }
     }
-    else if (percent_now < 8) {
-        average_step(true);
+    else if (!on_ext_power && percent_now < 8) {
+        heavy_low_batt_samples = 0;
+        average_step(true, 0);
         battery_status_update();
 
         /*

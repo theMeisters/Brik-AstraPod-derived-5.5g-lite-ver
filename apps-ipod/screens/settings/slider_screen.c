@@ -6,6 +6,7 @@
  ****************************************************************************/
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "config.h"
 #include "kernel.h"
 #include "lcd.h"
@@ -19,6 +20,7 @@
 #include "metadata/album_palette.h"
 #include "settings/settings.h"
 #include "system/app_util.h"
+#include "system/shutdown.h"
 #include "system/volume.h"
 #include "ui/frame.h"
 #include "ui/native_theme.h"
@@ -27,6 +29,7 @@
 #include "ui/statusbar.h"
 #include "widgets/menu.h"
 #include "screens/fruit_menu.h"
+#include "screens/settings/eq_settings.h"
 
 /* Draw a crisp stock-iPod-style sun glyph centred at (cx, cy). */
 static void draw_sun_glyph_col(int cx, int cy, bool bright, unsigned col)
@@ -73,6 +76,7 @@ static unsigned rgb24_to_565(uint32_t rgb)
 
 static void draw_speaker_glyph_col(int cx, int cy, bool loud, unsigned col)
 {
+    lcd_set_drawmode(DRMODE_FG);
     lcd_set_foreground(col);
     /* Speaker body + cone */
     lcd_fillrect(cx - 5, cy - 2, 3, 5);
@@ -355,8 +359,6 @@ int fruit_volume_screen(void)
 }
 
 /* --- 10-Band Vertical Scrim EQ Slider Screen --- */
-#include <stdio.h>
-#include "screens/settings/eq_settings.h"
 
 static const int eq_std_freqs[EQ_NUM_BANDS] = {
     31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
@@ -368,7 +370,10 @@ static const int eq_std_freqs[EQ_NUM_BANDS] = {
 
 static void paint_eq_sliders(int focus, bool editing_gain)
 {
-    const int sb_h = 28;
+    struct viewport vp;
+    viewport_set_defaults(&vp, SCREEN_MAIN);
+    const int sb_h = vp.y;
+    struct viewport *prev = lcd_set_viewport(NULL);
     struct ui_theme theme;
     struct ui_album_palette palette;
     ui_theme_snapshot(&theme);
@@ -498,6 +503,7 @@ static void paint_eq_sliders(int focus, bool editing_gain)
         lcd_putsxy(gx, bar_y + bar_h + 6, gbuf);
     }
 
+    lcd_set_viewport(prev);
     sb_update(SCREEN_MAIN, true);
     ui_mark_dirty(SCREEN_MAIN);
     ui_flush_dirty();

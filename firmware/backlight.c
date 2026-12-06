@@ -124,6 +124,7 @@ static int backlight_timeout_normal = 5*HZ;
 static int backlight_timeout_plugged = 5*HZ;
 #endif
 static int backlight_on_button_hold = 0;
+static int backlight_keep_awake_count = 0;
 static void backlight_handle_timeout(void);
 
 #ifdef HAVE_BUTTON_LIGHT
@@ -525,6 +526,9 @@ static void backlight_update_state(void)
 
     int timeout = backlight_get_current_timeout();
 
+    if (backlight_keep_awake_count > 0 && timeout < 0)
+        timeout = 0;
+
     /* Backlight == OFF in the setting? */
     if (UNLIKELY(timeout < 0))
     {
@@ -755,7 +759,12 @@ void backlight_thread(void)
 
 static void backlight_timeout_handler(void)
 {
-    if(backlight_timer > 0)
+    if (backlight_keep_awake_count > 0)
+    {
+        if (backlight_timer > 0)
+            backlight_off_tick = current_tick + backlight_timer;
+    }
+    else if(backlight_timer > 0)
     {
         long remaining = backlight_off_tick - current_tick;
         if(remaining <= 0)
@@ -899,6 +908,20 @@ void backlight_on_ignore(bool value, int timeout)
 void backlight_off(void)
 {
     queue_post(&backlight_queue, BACKLIGHT_OFF, 0);
+}
+
+void backlight_keep_awake(bool keep)
+{
+    if (keep)
+    {
+        if (++backlight_keep_awake_count == 1)
+            backlight_on();
+    }
+    else if (backlight_keep_awake_count > 0)
+    {
+        if (--backlight_keep_awake_count == 0)
+            backlight_on();
+    }
 }
 
 /* returns true when the backlight is on,
@@ -1112,6 +1135,7 @@ void backlight_init(void)
 
 void backlight_on(void) {}
 void backlight_off(void) {}
+void backlight_keep_awake(bool keep) {(void)keep;}
 void backlight_set_timeout(int value) {(void)value;}
 
 bool is_backlight_on(bool ignore_always_off)
