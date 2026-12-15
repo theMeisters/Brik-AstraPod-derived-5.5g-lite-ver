@@ -1,6 +1,6 @@
 # Brik Prebuilt Binaries — iPod Video 5.5G (`ipodvideo`)
 
-Prebuilt firmware hardware-test package for **Brik v1.2.0 (Wave 1–4)** (built from `5ac8d15` + Wave 1–4 updates using `arm-none-eabi-gcc` 13.2.1; ARMv4T architecture & opcode safety verified before packaging). `master` and `v1.2.0` tag/release are held pending real-hardware testing.
+Prebuilt firmware hardware-test package for **Brik v1.2.0 (Wave 1–4 + Cover Flow edge AA)** (built from `5ac8d15` + local updates using `arm-none-eabi-gcc` 13.2.1; ARMv4T architecture & opcode safety verified before packaging; `Reboot to Apple OS` menu item removed in favor of manual `Menu + Select` reboot -> hold `Menu`). `master` and `v1.2.0` tag/release are held pending real-hardware testing.
 
 ## Downloads
 
@@ -11,7 +11,7 @@ Prebuilt firmware hardware-test package for **Brik v1.2.0 (Wave 1–4)** (built 
 ## SHA-256
 
 ```
-66c42624b441ade3a5dbc3671484e5b27a412e1ebcd32e82a1a29b9e2b516d94  astrapod-ipodvideo.zip
+7a8675f8ac86d3ce4dd644870fc2b38a1424a9843ff5245ca273d13b2a57388d  astrapod-ipodvideo.zip
 02774ca50854d2670c1a873293a66c8d6f3628cb72e7a4aaf9a97ecf0f277a0b  astrapod-bootloader-5g.zip
 ```
 
